@@ -136,25 +136,15 @@ The local named volume preserves PostgreSQL data on that Docker host when contai
 
 ## Run the local Selenium browser tests
 
-Start Docker Desktop, then start the local application from the project folder:
+See the [Section D guide](docs/section-d.md) for the eight test cases, screenshot instructions and optional setup. With Docker Desktop running, the Section A images available, and Chrome and the Python environment installed, run these commands in PowerShell from the project folder.
 
 ```powershell
-docker compose up --build -d --wait
-docker compose ps
-```
-
-Install Python 3 and Google Chrome on Windows. In PowerShell from the project folder, create a virtual environment and install Selenium:
-
-```powershell
-py -3 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r selenium\requirements.txt
-$env:BASE_URL = "http://127.0.0.1:8080"
 $env:HEADLESS = "false"
-python selenium\test_app.py
+$env:PAUSE_FOR_SCREENSHOT = "false"
+.\.venv\Scripts\python.exe selenium\run_isolated.py
 ```
 
-Chrome opens visibly by default. Selenium Manager resolves the matching ChromeDriver. The suite runs three browser tests: the homepage heading, browsing to a car's details, and creating a demo booking then finding it by reference. The booking test adds one demo record to the local database each time it passes. Set `$env:HEADLESS = "true"` only when you want to hide Chrome.
+The runner uses a disposable database and a free local port. Set `PAUSE_FOR_SCREENSHOT` to `true` for manual capture or `HEADLESS` to `true` for an unattended run. Calling `selenium/test_app.py` directly uses `BASE_URL` (default port 8080) and leaves cancelled demo records in that database.
 
 ## Concepts for the lab viva
 
@@ -175,4 +165,4 @@ With Compose running and Node.js 22 or newer installed, run `node --test backend
 - If the API is unhealthy, use `docker compose logs api db` and check the database URL and password.
 - If a database seed or schema change does not appear after editing `init.sql`, the existing named volume was already initialized. Apply a deliberate migration; deleting the volume will erase its data.
 - If a booking reports unavailable dates, choose different dates or another car. Availability conflicts are enforced by the database-backed API.
-- If Selenium cannot open Chrome, install a compatible Chrome/Chromium browser or set `SELENIUM_REMOTE_URL` to a running Selenium endpoint.
+- If Selenium cannot open Chrome, confirm Chrome is installed and the Selenium virtual environment is active or use the Python path above. Selenium Manager may need internet access to fetch the matching driver.
