@@ -2,7 +2,7 @@
 
 RentWheels is an educational full stack car rental demo. Visitors can browse a fictional fleet, filter by city and category, choose dates, submit a demo booking, receive a reference, look it up, reschedule it or cancel it. It does not make real reservations or process payments. Cars and daily rates are illustrative.
 
-**Final term** · See the [Section A walkthrough](docs/section-a.md) for commands, evidence and the persistence check.
+**Final term** · [Section A · Docker Compose](docs/section-a.md) · [Section B · GitHub Actions](docs/section-b.md) · [Section D · Selenium](docs/section-d.md)
 
 ## Technology and architecture
 

@@ -1,0 +1,170 @@
+name: RentWheels CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  COMPOSE_PROJECT_NAME: rentwheels
+  IMAGE_TAG: ${{ github.sha }}
+  DOCKERHUB_REPOSITORY: rentwheels
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: 1. Build frontend, API and database
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Validate Compose and build all three Dockerfiles
+        run: |
+          docker compose config --quiet
+          docker compose build
+          docker run --rm rentwheels-api:latest node --check src/server.js
+          docker run --rm rentwheels-web:latest test -s /usr/share/nginx/html/index.html
+      # Jobs have separate virtual machines. Pass the exact images to both later jobs.
+      - name: Export the images
+        run: |
+          docker save rentwheels-web:latest rentwheels-api:latest rentwheels-db:latest \
+            | gzip -1 > images.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rentwheels-images
+          path: images.tar.gz
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+
+  test:
+    name: 2. API and Selenium tests
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      HEADLESS: "true"
+      BASE_URL: http://127.0.0.1:8080
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: rentwheels-images
+      - name: Start the test stack
+        run: |
+          docker load -i images.tar.gz
+          docker compose up --no-build --pull never -d --wait --wait-timeout 120
+          docker compose ps
+      - name: Run API integration tests
+        run: node --test backend/test/booking.test.js
+      - name: Run eight Selenium tests in Chrome
+        run: |
+          python -m pip install -r selenium/requirements.txt
+          python selenium/test_app.py
+      - name: Show container logs on failure
+        if: failure()
+        run: docker compose logs --tail 60
+      - name: Remove the runner's disposable database and containers
+        if: always()
+        run: docker compose down --volumes
+
+  publish:
+    name: 3. Push tested images to Docker Hub
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: rentwheels-images
+      - name: Load images
+        run: docker load -i images.tar.gz
+      - name: Authenticate and push one commit tag per service
+        env:
+          HUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          HUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          : "${HUB_USER:?Set DOCKERHUB_USERNAME in Actions secrets}"
+          : "${HUB_TOKEN:?Set DOCKERHUB_TOKEN in Actions secrets}"
+          printf '%s' "$HUB_TOKEN" | docker login -u "$HUB_USER" --password-stdin
+          trap 'docker logout' EXIT
+          for service in db api web; do
+            target="$HUB_USER/$DOCKERHUB_REPOSITORY:$service-$IMAGE_TAG"
+            docker tag "rentwheels-$service:latest" "$target"
+            docker push "$target"
+          done
+
+  deploy:
+    name: 4. Deploy and verify Kubernetes
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Start a temporary Kind cluster
+        run: |
+          kind create cluster --name rentwheels --wait 150s
+          kubectl get nodes
+      - name: Configure private image pulls and a fresh database password
+        env:
+          HUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          HUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          kubectl create secret docker-registry dockerhub \
+            --docker-username="$HUB_USER" --docker-password="$HUB_TOKEN"
+          kubectl create secret generic database --from-literal=password="$(openssl rand -hex 24)"
+      - name: Deploy this commit from Docker Hub
+        env:
+          IMAGE_REPO: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/${{ env.DOCKERHUB_REPOSITORY }}
+        run: |
+          python3 - <<'PY' | kubectl apply -f -
+          import os
+          from pathlib import Path
+          manifest = Path('k8s/rentwheels.yaml').read_text()
+          for key in ('IMAGE_REPO', 'IMAGE_TAG'):
+              manifest = manifest.replace('${' + key + '}', os.environ[key])
+          print(manifest)
+          PY
+          for service in db api web; do
+            kubectl rollout status deployment/"$service" --timeout=180s
+          done
+          kubectl get pods,services,pvc
+      - name: Check the homepage, database health and vehicle inventory through Nginx
+        run: |
+          kubectl port-forward service/web 18080:80 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          base=http://127.0.0.1:18080
+          curl -fsS --retry 12 --retry-connrefused --retry-delay 2 "$base/" | grep -F RentWheels
+          curl -fsS "$base/api/health" | jq -e '.status == "ok" and .database == "connected"'
+          curl -fsS "$base/api/cars" | jq -e '.cars | length > 0'
+      - name: Diagnose a failed rollout
+        if: failure()
+        run: |
+          kubectl get pods,services,pvc
+          kubectl get events --sort-by=.metadata.creationTimestamp | tail -40
+      - name: Remove the temporary cluster
+        if: always()
+        run: kind delete cluster --name rentwheels
