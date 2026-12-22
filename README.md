@@ -1,6 +1,8 @@
 # RentWheels Pakistan
 
-RentWheels is an educational full stack car rental demo. Visitors can browse a fictional fleet, filter by city and category, choose dates, submit a demo booking, receive a reference, and look up its summary. It does not make real reservations or process payments. Cars and daily rates are illustrative.
+RentWheels is an educational full stack car rental demo. Visitors can browse a fictional fleet, filter by city and category, choose dates, submit a demo booking, receive a reference, look it up, reschedule it or cancel it. It does not make real reservations or process payments. Cars and daily rates are illustrative.
+
+**Final term** · See the [Section A walkthrough](docs/section-a.md) for commands, evidence and the persistence check.
 
 ## Technology and architecture
 
@@ -11,8 +13,8 @@ RentWheels is an educational full stack car rental demo. Visitors can browse a f
 
 ```text
 Browser → Nginx (port 8080) → Express API → PostgreSQL
-                                  ↕
-                      PostgreSQL named volume
+                                               ↕
+                                        postgres_data
 ```
 
 The browser talks to an API when it needs data. The Express API validates requests and runs parameterized SQL queries against PostgreSQL. PostgreSQL stores the inventory and bookings. The frontend never uses browser storage as its booking database.
@@ -42,7 +44,7 @@ database/          PostgreSQL schema, indexes and sample fleet
 frontend/src/      React pages, shared components, API helper and CSS
 frontend/public/   Local car photos and hero illustration
 selenium/          Browser test and Python dependency list
-compose.yaml       Local multi-container setup
+docker-compose.yml       Local multi-container setup
 ```
 
 ## Run with Docker Desktop on Windows
@@ -50,12 +52,12 @@ compose.yaml       Local multi-container setup
 Install Docker Desktop with the Linux container engine enabled. In PowerShell, from this project directory:
 
 ```powershell
-Copy-Item .env.example .env
-docker compose up --build -d
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+docker compose up --build -d --wait
 docker compose ps
 ```
 
-Open **http://localhost:8080**. The API health endpoint is at **http://localhost:8080/api/health**. The first start builds the frontend and backend images, starts PostgreSQL, waits for its health check, and initializes the database. The initial SQL script runs only when PostgreSQL creates a new, empty data directory.
+Open **http://127.0.0.1:8080**. The API health endpoint is at **http://127.0.0.1:8080/api/health**. The first start builds the database, API and frontend images. Compose starts PostgreSQL first, then the API, then Nginx. Each waits for its dependency to be healthy. The initial SQL script runs only when PostgreSQL creates a new, empty data directory.
 
 Useful commands:
 
@@ -68,14 +70,14 @@ docker compose down
 
 `docker compose down` stops and removes the containers and network while preserving the `postgres_data` named volume. To permanently delete the database and all bookings stored in that volume, run `docker compose down -v`. **This irreversibly deletes the local database data.** It does not delete files from your source tree.
 
-The committed `.env.example` is a local demo configuration. For real deployment, use a strong secret and supply it through your deployment secret manager. Do not commit `.env` or AWS credentials.
+The committed `.env.example` is a local demo configuration. For real deployment, use a strong secret and supply it through your deployment secret manager. Do not commit `.env` or credentials.
 
 ## Development without Docker
 
 Install Node.js 20 or newer and run PostgreSQL locally. Create a database, then apply `database/init.sql` using `psql` or another PostgreSQL client. In one PowerShell window:
 
 ```powershell
-Copy-Item .env.example .env
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
 $env:DATABASE_URL = "postgres://rentwheels:your-password@localhost:5432/rentwheels"
 $env:DB_SSL = "false"
 npm install
@@ -95,12 +97,16 @@ All API routes use the `/api` prefix and return JSON. Errors have this shape: `{
 | Method and route | Purpose |
 | --- | --- |
 | `GET /api/health` | Checks application process and PostgreSQL connection. |
-| `GET /api/cars?city=Lahore&category=Economy&maxPrice=10000&pickupDate=2026-11-01&returnDate=2026-11-03&sort=price_asc` | Filters active vehicles; date availability is checked in SQL. Filters are optional. `sort` accepts `price_asc` or `price_desc`. |
+| `GET /api/cars?city=Lahore&category=Economy&maxPrice=10000&pickupDate=2030-11-01&returnDate=2030-11-03&sort=price_asc` | Filters active vehicles; date availability is checked in SQL. Filters are optional. `sort` accepts `price_asc` or `price_desc`. |
 | `GET /api/cars/1` | Returns one active vehicle by numeric ID or slug. |
 | `POST /api/bookings` | Validates booking input, checks overlap and saves the server-calculated estimate. |
+| `GET /api/bookings` | Lists all current and upcoming trips, ordered by pickup date. |
 | `GET /api/bookings/RW-012345ABCDEF` | Looks up one booking summary by its unpredictable reference. |
+| `PATCH /api/bookings/RW-012345ABCDEF` | Changes dates or cancels a confirmed trip through its pickup day in Pakistan. Requires the original mobile number. |
 
-Example booking body:
+Use `{"action":"cancel","phone":"03001234567"}` to cancel a demo trip. For a date change use `"action":"reschedule"` and supply both `pickupDate` and `returnDate`. The server checks for conflicts and recalculates the price. The phone check is for this classroom demo and does not verify ownership by SMS.
+
+Example booking body (choose future dates):
 
 ```json
 {
@@ -109,12 +115,14 @@ Example booking body:
   "phone": "03001234567",
   "email": "traveller@example.com",
   "pickupCity": "Lahore",
-  "pickupDate": "2026-11-01",
-  "returnDate": "2026-11-03"
+  "pickupDate": "2030-11-01",
+  "returnDate": "2030-11-03"
 }
 ```
 
-The booking response contains a generated reference such as `RW-012345ABCDEF`; the exact value is random. The lookup response includes vehicle, dates, duration, price and status. It does not return contact details or list all bookings.
+Open **Manage bookings** to see all current and upcoming trips automatically. Click a card to view or change the booking. A reference such as `RW-012345ABCDEF` is useful for looking up cancelled or past trips.
+
+This local classroom demo shows the customer's name, mobile number and email to anyone who opens the app. Entering that number to make changes is a confirmation step. There is no account authentication. Use fictional data and keep the app on localhost. Add access controls before any shared deployment.
 
 ## Database and booking rules
 
@@ -124,21 +132,29 @@ Bookings with `pending` or `confirmed` status block overlapping dates. A booking
 
 PostgreSQL initialization scripts in `/docker-entrypoint-initdb.d` run only on the first initialization of an empty data directory. For later schema changes, create a new numbered migration, document and apply it to the existing database; do not assume editing `init.sql` will modify an existing volume. Back up data before applying production migrations.
 
-The local named volume preserves PostgreSQL data on that Docker host when containers are replaced. It does not synchronize data between two EC2 instances. In the planned cloud design, both app instances should use one shared managed PostgreSQL database, such as Amazon RDS, through runtime environment variables. Set `DB_SSL=true` for a database endpoint requiring TLS. Keep credentials in a deployment secret store.
+The local named volume preserves PostgreSQL data on that Docker host when containers are replaced.
 
-## Run the Selenium journey
+## Run the local Selenium browser tests
 
-Start the Docker Compose application first. Install Python and Chrome/Chromium. In PowerShell:
+Start Docker Desktop, then start the local application from the project folder:
 
 ```powershell
-python -m venv .venv
+docker compose up --build -d --wait
+docker compose ps
+```
+
+Install Python 3 and Google Chrome on Windows. In PowerShell from the project folder, create a virtual environment and install Selenium:
+
+```powershell
+py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r selenium\requirements.txt
-$env:BASE_URL = "http://localhost:8080"
+$env:BASE_URL = "http://127.0.0.1:8080"
+$env:HEADLESS = "false"
 python selenium\test_app.py
 ```
 
-Selenium Manager can resolve the local Chrome driver. To use a remote Selenium service, set `$env:SELENIUM_REMOTE_URL` to its WebDriver endpoint. Set `$env:HEADLESS = "false"` to watch the browser. The test checks the actual site, opens a car, sends a future dated booking, reads its generated reference and retrieves the summary.
+Chrome opens visibly by default. Selenium Manager resolves the matching ChromeDriver. The suite runs three browser tests: the homepage heading, browsing to a car's details, and creating a demo booking then finding it by reference. The booking test adds one demo record to the local database each time it passes. Set `$env:HEADLESS = "true"` only when you want to hide Chrome.
 
 ## Concepts for the lab viva
 
@@ -148,16 +164,14 @@ Selenium Manager can resolve the local Chrome driver. To use a remote Selenium s
 - **Image and container:** an image is the template; a container is a running instance of it.
 - **Compose and `docker run`:** Compose describes and starts related services together; `docker run` starts an individual container with options supplied on that command.
 - **Container filesystem and named volume:** a container's writable layer is temporary when the container is removed; the PostgreSQL named volume keeps database files separately on that Docker host.
-- **Local PostgreSQL and RDS:** the Compose PostgreSQL service is for development and a single host; a shared RDS endpoint is the suitable database target for multiple application instances.
+## Local API checks
 
-## Later AWS deployment
-
-Build the same application images for Linux, publish them to a container registry, and run the web/API stack on each EC2 application instance behind an Application Load Balancer. Configure health checks to reach `/api/health`, provide the same `DATABASE_URL` to both instances, and use one shared PostgreSQL database endpoint. Configure passwords through a secret manager, enable database TLS where required, and use the ALB security group and database security group to restrict traffic. This repository does not create AWS resources.
+With Compose running and Node.js 22 or newer installed, run `node --test backend/test/booking.test.js`. This exercises the full request path, overlapping and adjacent reservations, phone checks, rescheduling, price calculation and cancellation. A successful run leaves two cancelled demo records.
 
 ## Troubleshooting
 
 - If Docker commands cannot connect, start Docker Desktop and confirm it is using Linux containers.
-- If port 8080 is occupied, change the left side of the `ports` mapping for `web` in `compose.yaml` and open that port instead.
+- If port 8080 is occupied, set `$env:WEB_PORT = "8081"` in PowerShell before starting Compose and open http://127.0.0.1:8081 instead.
 - If the API is unhealthy, use `docker compose logs api db` and check the database URL and password.
 - If a database seed or schema change does not appear after editing `init.sql`, the existing named volume was already initialized. Apply a deliberate migration; deleting the volume will erase its data.
 - If a booking reports unavailable dates, choose different dates or another car. Availability conflicts are enforced by the database-backed API.
